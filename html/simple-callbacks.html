@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html>
+<body>
+  <h2>Simple Callbacks</h2>
+  Define callbacks on your HTML elements without inline Javascript.
+  <p>You can add one optional parameter (JSON) which is automatically type checked.
+  <br><button data-callback="click:showSource"><small>Show source code</small></button>
+  <h3>Syntax</h3>
+  <b><small>Single</small></b>
+  &lt;elem data-callback='&lt;eventType&gt;:&lt;callbackName&gt;[:&lt;JSONencodedParam&gt;]'&gt;
+  <p><b><small>Multiple</small></b>
+  &lt;elem data-callback='...' data-callback2='...' data-callback3= ... &gt;
+  <p><b><small>Example</small></b>
+  &ltbutton ... data-callback='click:logButton2:{"id":2,"user":{"name":"username","age":99}}'&gt;
+
+  <p><b><small>Definition</small></b>
+  ["logButton2", { func:logButton2, paramType:{id:"number",user:{name:"string",age:"number",[nullable]:true}} }],
+
+
+  <h2>Test Form</h2>
+  <div data-callback='load:setInnerText:"! Text set after load !"'><!-- Filled after load --></div>
+  <p>
+  <label>selection:</label>
+  <select data-callback='change:LOG.logSelection'>
+    <option value="1">- 1 -</option>
+    <option value="2">- 2 -</option>
+  </select>
+  <p>
+  <label>button 1:</label>
+  <button value="1" name="button" data-callback='click:logButton:1' data-callback2='mouseover:logButton:1'>Button 1</button>
+  <p>
+  <label>button 2:</label>
+  <button value="2" name="button" data-callback='click:logButton2:{"id":2,"user":{"name":"username","age":99}}'>Button 2</button>
+  <button value="2" name="button" data-callback='click:logButton2:{"id":2,"user":null}'>Button 2 (user=null)</button>
+  <p>
+  <label>button 3:</label>
+  <button value="3" name="button" data-callback='click:logButton3:[1,"s1",false]'>Button 3</button>
+
+  <h4>Log</h4>
+  <div style="display:inline-block;" id="log"></div>
+
+<script>
+
+function showSource() {
+   const source = document.querySelector("script").innerText;
+   document.querySelector("body").innerHTML = "<pre></pre>";
+   document.querySelector("pre").innerText = source;
+}
+
+const LOG={
+  getDiv() { return document.getElementById("log") },
+  log(callback, text) { this.getDiv().innerHTML += callback.event.type+": "+text+"<br>"; console.log("LOG.log",callback); },
+  logSelection(callback) { this.log(callback, `selected ${callback.node.value}`); },
+}
+
+function setInnerText(callback, text) {
+  callback.node.innerText = text;
+  LOG.log(callback, "setInnerText");
+}
+
+function logButton(callback, nr) {
+  LOG.log(callback, "button "+nr);
+}
+
+function logButton2(callback, obj) {
+  LOG.log(callback, "button 2 with object "+JSON.stringify(obj));
+}
+
+function logButton3(callback, arr) {
+  LOG.log(callback, "button 3 with array "+JSON.stringify(arr));
+}
+
+const callbacks = {
+   attrMatcher: /^(?<eventType>[^:]+):(?<name>[^:]+)(:(?<param>.*))?$/,
+   /** Note: load event is called once (DOMContentLoaded) during attach. */
+   allowedEvents: { change:true, click:true, load:true, mouseover:true },
+   nullable: Symbol("nullable"),
+   definedCallbacks: (nullable) => new Map([
+      ["logButton", { func:logButton, paramType:"number" }],
+      ["logButton2", { func:logButton2, paramType:{id:"number",user:{name:"string",age:"number",[nullable]:true}} }],
+      ["logButton3", { func:logButton3, paramType:["number","string","boolean"] }],
+      ["LOG.logSelection", { obj:LOG, func:LOG.logSelection, paramType:"undefined" }],
+      ["setInnerText", { func:setInnerText, paramType:"string" }],
+      ["showSource", { func:showSource, paramType:"undefined" }],
+   ]),
+   init() {
+      if (typeof this.definedCallbacks === "function")
+         this.definedCallbacks = this.definedCallbacks(this.nullable);
+   },
+   attach(root) {
+      this.init();
+      for (const node of root.querySelectorAll("[data-callback]"))
+         for (const attr of node.attributes)
+            try {
+               if (attr.name.startsWith("data-callback"))
+                  this.attachCallback(attr);
+            }
+            catch (e) {
+               console.error(`'${attr.name}' attribute contains ${e.message}`);
+               if (e.cause)
+                  console.error("exception", e.cause);
+               console.error("Node", node);
+            }
+   },
+   attachCallback(attr) {
+      const cb = this.getCallback(attr);
+      cb.eventHandler = this.eventHandler.bind(this, cb);
+      if (cb.eventType === "load")
+         cb.eventHandler(new CustomEvent("DOMContentLoaded"));
+      else
+         cb.node.addEventListener(cb.eventType, cb.eventHandler);
+   },
+   eventHandler(cb, event) {
+      if (cb.def.obj)
+         return cb.def.func.call(cb.def.obj, { event, node:cb.node, param:cb.param }, cb.param);
+      else
+         return cb.def.func({ event, node:cb.node, param:cb.param }, cb.param);
+   },
+   getCallback(attr) {
+      const cbValue = this.attrMatcher.exec(attr.value)?.groups;
+      if (!cbValue)
+         throw Error(`unsupported value »${attr.value}«.`);
+      else if (!(cbValue.eventType in this.allowedEvents))
+         throw Error(`unsupported event »${cbValue.eventType}«.`);
+      else {
+         const cbDef = this.definedCallbacks.get(cbValue.name);
+         if (!cbDef)
+            throw Error(`undefined callback »${cbValue.name}«.`);
+         const cbParam = this.decodeParameter(cbValue);
+         this.assertType("", cbParam, cbDef.paramType);
+         return { eventHandler:null, eventType:cbValue.eventType, name:cbValue.name, node:attr.ownerElement, param:cbParam, def:cbDef };
+      }
+   },
+   decodeParameter(cbValue) {
+      try {
+         return cbValue.param ? JSON.parse(cbValue.param) : undefined;
+      }
+      catch (cause) {
+         throw new Error(`no JSON encoded parameter value »${cbValue.param}«.`, {cause});
+      }
+   },
+   assertParameterType(cbDef, cbParam) {
+      this.assertType("", cbParam, cbDef.paramType);
+   },
+   typeError(path, value, type) {
+      throw Error(`no parameter${path?` property »${path}«`:""} of type ${type} (value »${JSON.stringify(value)}«).`);
+   },
+   assertType(path, value, type) {
+      if (Array.isArray(type)) {
+         if (!Array.isArray(value))
+            this.typeError(path, value, "array");
+         this.assertArrayProperties(path, value, type);
+      }
+      else if (typeof type === "object") {
+         if (typeof value !== "object" || (value === null && !type[this.nullable]))
+            this.typeError(path, value, "object");
+         if (value !== null)
+            this.assertObjectProperties(path, value, type);
+      }
+      else if (typeof value !== type) {
+         this.typeError(path, value, type);
+      }
+   },
+   assertArrayProperties(path, value, type) {
+      let i=0;
+      for (; i<value.length; ++i) {
+         this.assertType(path+"["+i+"]", value[i], type[i%type.length]);
+      }
+      for (; i < type.length; ++i)
+         if (type[i] !== "undefined")
+            this.typeError(path+"["+i+"]", undefined, type[i%type.length]);
+   },
+   assertObjectProperties(path, value, type) {
+      for (const p in type) {
+         this.assertType(path?path+"."+p:p, value[p], type[p]);
+      }
+   },
+}
+document.addEventListener("DOMContentLoaded",(e)=>callbacks.attach(document));
+</script>
+</body>
+</html>
+
+

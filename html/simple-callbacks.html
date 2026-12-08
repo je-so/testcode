@@ -1,20 +1,24 @@
 <!DOCTYPE html>
 <html>
 <body>
-  <h2>Simple Callbacks</h2>
+  <h2>Simple Callbacks (~ 140 LOC)<br><button data-callback="click:showSource"><small>Show source code</small></button></h2>
   Define callbacks on your HTML elements without inline Javascript.
   <p>You can add one optional parameter (JSON) which is automatically type checked.
-  <br><button data-callback="click:showSource"><small>Show source code</small></button>
-  <h3>Syntax</h3>
-  <b><small>Single</small></b>
-  &lt;elem data-callback='&lt;eventType&gt;:&lt;callbackName&gt;[:&lt;JSONencodedParam&gt;]'&gt;
-  <p><b><small>Multiple</small></b>
-  &lt;elem data-callback='...' data-callback2='...' data-callback3= ... &gt;
-  <p><b><small>Example</small></b>
-  &ltbutton ... data-callback='click:logButton2:{"id":2,"user":{"name":"username","age":99}}'&gt;
 
-  <p><b><small>Definition</small></b>
-  ["logButton2", { func:logButton2, paramType:{id:"number",user:{name:"string",age:"number",[nullable]:true}} }],
+  <h4>Syntax</h4>
+  <b><small>Single</small></b>
+  <code>&lt;elem data-callback='&lt;eventType&gt;:&lt;callbackName&gt;[:&lt;JSONencodedParam&gt;]'&gt;</code>
+  <br><b><small>Multiple</small></b>
+  <code>&lt;elem data-callback='...' data-callback2='...' data-callback3= ... &gt;</code>
+  <br><b><small>Example</small></b>
+  <code>&ltbutton ... data-callback='click:logButton2:{"id":2,"user":{"name":"username","age":99}}'&gt;</code>
+
+  <h4>Usage</h4>
+  <b><small>Init</small></b>  <code>callbacks.attach(document)</code>
+  <br><b><small>Reset</small></b> <code>callbacks.detach(document)</code>
+  <br><b><small>Definition</small></b>
+  <code>(nullable) => new Map([ ...,<br>["logButton2", { func:logButton2, paramType:{id:"number",user:{name:"string",age:"number",[nullable]:true}} }],
+      <br>["LOG.logSelection", { obj:LOG, func:LOG.logSelection, paramType:"undefined" }] ])</code>
 
 
   <h2>Test Form</h2>
@@ -49,7 +53,7 @@ function showSource() {
 
 const LOG={
   getDiv() { return document.getElementById("log") },
-  log(callback, text) { this.getDiv().innerHTML += callback.event.type+": "+text+"<br>"; console.log("LOG.log",callback); },
+  log(callback, text) { this.getDiv().innerHTML += callback.event.type+"-event: "+text+"<br>"; console.log("LOG.log",callback); },
   logSelection(callback) { this.log(callback, `selected ${callback.node.value}`); },
 }
 
@@ -59,20 +63,21 @@ function setInnerText(callback, text) {
 }
 
 function logButton(callback, nr) {
-  LOG.log(callback, "button "+nr);
+  LOG.log(callback, "button + number arg "+nr);
 }
 
 function logButton2(callback, obj) {
-  LOG.log(callback, "button 2 with object "+JSON.stringify(obj));
+  LOG.log(callback, "button 2 + object arg "+JSON.stringify(obj));
 }
 
 function logButton3(callback, arr) {
-  LOG.log(callback, "button 3 with array "+JSON.stringify(arr));
+  LOG.log(callback, "button 3 + array arg "+JSON.stringify(arr));
 }
 
 const callbacks = {
+   attachedCallbacks: [],
    attrMatcher: /^(?<eventType>[^:]+):(?<name>[^:]+)(:(?<param>.*))?$/,
-   /** Note: load event is called once (DOMContentLoaded) during attach. */
+   /** Note: load event is called once (DOMContentLoaded) during attach. Add events you need to support. */
    allowedEvents: { change:true, click:true, load:true, mouseover:true },
    nullable: Symbol("nullable"),
    definedCallbacks: (nullable) => new Map([
@@ -83,12 +88,12 @@ const callbacks = {
       ["setInnerText", { func:setInnerText, paramType:"string" }],
       ["showSource", { func:showSource, paramType:"undefined" }],
    ]),
-   init() {
-      if (typeof this.definedCallbacks === "function")
-         this.definedCallbacks = this.definedCallbacks(this.nullable);
+   init(getDefinitions) {
+      this.definedCallbacks = getDefinitions(this.nullable);
    },
    attach(root) {
-      this.init();
+      if (typeof this.definedCallbacks === "function")
+         this.init(this.definedCallbacks);
       for (const node of root.querySelectorAll("[data-callback]"))
          for (const attr of node.attributes)
             try {
@@ -103,20 +108,49 @@ const callbacks = {
             }
    },
    attachCallback(attr) {
-      const cb = this.getCallback(attr);
+      const cb = this.createCallback(attr);
       cb.eventHandler = this.eventHandler.bind(this, cb);
       if (cb.eventType === "load")
          cb.eventHandler(new CustomEvent("DOMContentLoaded"));
-      else
+      else {
          cb.node.addEventListener(cb.eventType, cb.eventHandler);
+         this.attachedCallbacks.push(cb);
+      }
+   },
+   cleanup() {
+      this.attachedCallbacks = this.attachedCallbacks.filter(
+         (cb) =>  cb.eventHandler
+              && (cb.node.isConnected || cb.node.removeEventListener(cb.eventType, cb.eventHandler)));
+   },
+   detach(root) {
+      const nodes = new Set();
+      for (const node of root.querySelectorAll("[data-callback]"))
+         nodes.add(node);
+      this.detachCallbacks(this.getAttachedCallbacks({nodes}))
+   },
+   detachCallbacks(cbIterator) {
+      const eventHandlers = new Set(cbIterator.map(cb => cb.eventHandler));
+      for (const cb of this.attachedCallbacks) {
+         if (cb.eventHandler && eventHandlers.has(cb.eventHandler)) {
+            cb.node.removeEventListener(cb.eventType, cb.eventHandler);
+            cb.eventHandler = null;
+         }
+      }
+      this.cleanup();
+   },
+   getAttachedCallbacks({ nodes, funcs }={}) {
+      const funcSet = new Set(funcs), nodeSet = new Set(nodes);
+      return this.attachedCallbacks.filter( (cb) => (!funcSet.size || funcSet.has(cb.def.func))
+                                                 && (!nodeSet.size || nodeSet.has(cb.node)) );
    },
    eventHandler(cb, event) {
+      const callback = { event, eventHandler:cb.eventHandler, eventType:cb.eventType, name:cb.name, node:cb.node, param:cb.param }
       if (cb.def.obj)
-         return cb.def.func.call(cb.def.obj, { event, node:cb.node, param:cb.param }, cb.param);
+         return cb.def.func.call(cb.def.obj, callback, cb.param);
       else
-         return cb.def.func({ event, node:cb.node, param:cb.param }, cb.param);
+         return cb.def.func(callback, cb.param);
    },
-   getCallback(attr) {
+   createCallback(attr) {
       const cbValue = this.attrMatcher.exec(attr.value)?.groups;
       if (!cbValue)
          throw Error(`unsupported value »${attr.value}«.`);
@@ -128,7 +162,7 @@ const callbacks = {
             throw Error(`undefined callback »${cbValue.name}«.`);
          const cbParam = this.decodeParameter(cbValue);
          this.assertType("", cbParam, cbDef.paramType);
-         return { eventHandler:null, eventType:cbValue.eventType, name:cbValue.name, node:attr.ownerElement, param:cbParam, def:cbDef };
+         return { event:null, eventHandler:null, eventType:cbValue.eventType, name:cbValue.name, node:attr.ownerElement, param:cbParam, def:cbDef };
       }
    },
    decodeParameter(cbValue) {
@@ -180,5 +214,3 @@ document.addEventListener("DOMContentLoaded",(e)=>callbacks.attach(document));
 </script>
 </body>
 </html>
-
-
